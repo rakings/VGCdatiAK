@@ -1,5 +1,5 @@
 {
- "controllo": 1796461975,
+ "controllo": 1797006697,
  "fatte": [
   "s:2526",
   "s:2425",
@@ -3271,6 +3271,15 @@
    "nome": "Regional Stuttgart",
    "paese": "DE",
    "vincitore": "NL-Koen van Cann"
+  },
+  "452": {
+   "data": "2026-12-03",
+   "formato": "m-c",
+   "giocatori": 984,
+   "id": 452,
+   "nome": "Regional Las Vegas, NV",
+   "paese": "US",
+   "vincitore": "US-Raghav Malaviya"
   },
   "46": {
    "data": "2016-08-19",
