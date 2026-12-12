@@ -348,7 +348,7 @@ def leggi_metagame(pagina):
 
     def st(i):
         return S[i] if isinstance(i, int) and 0 <= i < len(S) and isinstance(S[i], str) else ""
-    out = {}
+    out, doppi = {}, set()
     for p in d.get("j") if isinstance(d.get("j"), list) else []:
         try:
             team, nome, paste = p[1], st(p[3]), p[6] if len(p) > 6 and isinstance(p[6], str) else ""
@@ -364,16 +364,31 @@ def leggi_metagame(pagina):
         if not mons:
             continue
         if paste:
-            out[paste] = mons
+            out[paste.rstrip("/").rsplit("/", 1)[-1]] = mons   # «www.vrpastes.com/AbCd» -> «AbCd», come il link della classifica
         if nome:
-            out["n:" + _chiave(nome)] = mons
+            k = "n:" + _chiave(nome)
+            if k in out:
+                doppi.add(k)     # due giocatori con lo stesso nome: per nome non si puo' sapere chi e' chi
+            out[k] = mons
+    for k in doppi:
+        out.pop(k, None)
     return out
+
+
+def _specie(s):
+    return re.sub(r"[^a-z0-9]", "", str(s or "").lower())
+
+
+def _stessa_specie(a, b):
+    """Stesso Pokemon anche con forme diverse: «Charizard» = «Charizard-Mega-Y», «Floette-Eternal» = «Floette-Mega»; «Basculegion» e «Rillaboom» no."""
+    base = lambda x: _specie(str(x or "").replace("_", "-").split("-")[0])
+    sa, sb = _specie(a), _specie(b)
+    return bool(sa and sb) and (sa == sb or sa.startswith(sb) or sb.startswith(sa) or base(a) == base(b))
 
 
 def completa_squadre(giocatori, dettagli):
     """Aggiunge abilita', natura e mosse alle squadre lette dalla classifica (che hanno solo Pokemon e strumento).
-    Abbinamento: giocatore per id del paste (o per nome), Pokemon per posizione con lo stesso strumento (o, se l'ordine e' diverso,
-    per strumento). Ritorna quanti giocatori sono stati completati. Se qualcosa non torna, quel Pokemon resta com'era."""
+    Abbinamento: giocatore per id del paste (o per nome, solo se il nome e' unico), Pokemon per specie E strumento. Ritorna quanti giocatori sono stati completati. Se qualcosa non torna, quel Pokemon resta com'era."""
     n = 0
     for g in giocatori:
         pid = (g.get("team_url") or "").rstrip("/").rsplit("/", 1)[-1]
@@ -385,11 +400,12 @@ def completa_squadre(giocatori, dettagli):
         usati, fatto = set(), False
         for i, t in enumerate(g.get("team") or []):
             scelta = None
-            if i < len(det) and i not in usati and det[i]["item"] == t.get("item"):
+            sp = t.get("slug") or t.get("name")
+            if i < len(det) and i not in usati and det[i]["item"] == t.get("item") and _stessa_specie(det[i]["species"], sp):
                 scelta = i
             else:
-                for k, x in enumerate(det):
-                    if k not in usati and x["item"] and x["item"] == t.get("item"):
+                for k, x in enumerate(det):   # stesso Pokemon E stesso strumento (prima bastava lo strumento: set di un altro Pokemon)
+                    if k not in usati and x["item"] and x["item"] == t.get("item") and _stessa_specie(x["species"], sp):
                         scelta = k
                         break
             if scelta is None:
