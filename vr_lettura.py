@@ -274,6 +274,16 @@ def leggi_home(pagina):
                 mm = re.search(r"victoryroad\.pro/([^/?#]+)/?", href)
                 if mm:
                     out["slug"] = mm.group(1)
+    cal = leggi_calendario(pagina)
+    if cal:
+        out["calendario"] = cal
+    # primo giorno in cui Victory Road ha usato ogni regolamento: serve a far cambiare da solo il regolamento «attuale» (VR e Regionali)
+    regs = {}
+    for r in leggi_calendario(pagina, tutti=True):
+        if r.get("regolamento") and (r["regolamento"] not in regs or r["inizio"][:10] < regs[r["regolamento"]]):
+            regs[r["regolamento"]] = r["inizio"][:10]
+    if regs:
+        out["regolamenti"] = regs
     pot = primo(radice, "div", "jackpot-amount")
     if pot is not None and _numero(testo(pot)) is not None:
         out["pot"] = _numero(testo(pot))
@@ -286,6 +296,35 @@ def leggi_home(pagina):
             chiave = {"played": "giocati", "in the circuit": "nel_circuito"}.get(testo(l).lower())
             if chiave and _numero(testo(n)) is not None:
                 out[chiave] = _numero(testo(n))
+    return out
+
+
+MESI3 = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+
+
+def leggi_calendario(pagina, adesso=None, tutti=False):
+    """Righe del calendario della home («Calendar and champions») dei tornei NON ancora finiti (senza campione): in arrivo o in corso.
+    Dal dicembre 2026 la home non ha piu' sempre il riquadro del prossimo torneo: senza questo il VR in corso non veniva seguito.
+    Ogni voce: {slug, nome, inizio (ISO UTC), inizio_ts, regolamento (es. "M-D"), live}. Con tutti=True anche quelli finiti."""
+    import calendar
+    import time as _t
+    adesso = adesso if adesso is not None else _t.time()
+    ora = _t.gmtime(adesso)
+    out = []
+    for blocco in re.split(r'<div class="row">', pagina)[1:]:
+        sl = re.search(r'href="/tournament/([a-z0-9-]+)"', blocco)
+        nome = re.search(r'class="row-name">([^<]+)<', blocco)
+        if not sl or not nome or ("Champion" in blocco and not tutti):
+            continue
+        dt = re.search(r'class="row-date">\s*(\d{1,2}) ([A-Za-z]{3})[a-z]*\s*<.*?class="row-time">\s*(\d{1,2}):(\d{2}) UTC', blocco, re.S)
+        if not dt or dt.group(2).lower() not in MESI3:
+            continue
+        mese = MESI3.index(dt.group(2).lower()) + 1
+        anno = ora.tm_year + (1 if mese < ora.tm_mon - 6 else 0) - (1 if mese > ora.tm_mon + 6 else 0)
+        ts = calendar.timegm((anno, mese, int(dt.group(1)), int(dt.group(3)), int(dt.group(4)), 0))
+        reg = re.search(r"Regulation Set (M-[A-Z])", blocco)
+        out.append({"slug": sl.group(1), "nome": _html.unescape(nome.group(1)).strip(), "inizio": _t.strftime("%Y-%m-%dT%H:%M:%SZ", _t.gmtime(ts)),
+                    "inizio_ts": ts, "regolamento": reg.group(1) if reg else None, "live": "badge-live" in blocco})
     return out
 
 

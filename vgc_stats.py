@@ -130,6 +130,44 @@ def slug(name):
     return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
 
 
+REG_FILE = os.path.join("vr", "regolamenti.json")   # {"M-D": "2026-12-12", ...}: primo VR giocato con ogni regolamento (dalla home del circuito)
+
+
+def reg_aggiungi(nuovi):
+    """Aggiunge a REG_WINDOWS i regolamenti nuovi visti da Victory Road (quelli gia' scritti a mano restano come sono)."""
+    noti = {r for r, _ in REG_WINDOWS}
+    for reg, dal in sorted((nuovi or {}).items(), key=lambda x: x[1]):
+        if reg not in noti and re.match(r"^M-[A-Z]$", str(reg)) and re.match(r"^\d{4}-\d{2}-\d{2}$", str(dal)):
+            REG_WINDOWS.append((reg, dal))
+            noti.add(reg)
+    REG_WINDOWS.sort(key=lambda x: x[1], reverse=True)
+
+
+def reg_salva(nuovi):
+    """Ricorda in vr/regolamenti.json il primo giorno di ogni regolamento (si tiene sempre la data piu' vecchia, niente si cancella)."""
+    if not nuovi:
+        return
+    att = load(REG_FILE, {})
+    att = att if isinstance(att, dict) else {}
+    agg = dict(att)
+    for reg, dal in nuovi.items():
+        if reg not in agg or dal < agg[reg]:
+            agg[reg] = dal
+    if agg != att:
+        dump(REG_FILE, agg)
+        print("Regolamenti visti da Victory Road: %s" % ", ".join("%s dal %s" % kv for kv in sorted(agg.items(), key=lambda x: x[1])))
+    reg_aggiungi(agg)
+
+
+def reg_attuale():
+    """Il regolamento in vigore oggi: l'ultimo iniziato (data <= oggi). Cambia da solo quando Victory Road gioca col regolamento nuovo."""
+    today = time.strftime("%Y-%m-%d", time.gmtime())
+    for reg, since in REG_WINDOWS:
+        if since <= today:
+            return reg
+    return None
+
+
 def reg_of(start):
     for reg, since in REG_WINDOWS:
         if start and start >= since:
@@ -588,7 +626,7 @@ def vr_voci(lista, etichetta):
     for x in lista if isinstance(lista, list) else []:
         try:
             ts = calendar.timegm(time.strptime(x["inizio"], "%Y-%m-%dT%H:%M:%SZ"))
-            out.append({"id": x["id"], "alt": list(x.get("alt") or []), "nome": x.get("nome") or x["id"], "inizio": ts})
+            out.append({"id": x["id"], "alt": list(x.get("alt") or []), "nome": x.get("nome") or x["id"], "inizio": ts, "reg": x.get("reg")})
         except (KeyError, ValueError, TypeError):
             print("%s: voce da correggere (servono id e inizio, per esempio 2026-11-07T14:00:00Z): %s" % (etichetta, x))
     return out
@@ -605,8 +643,22 @@ def vr_conf(home=None):
                 v["nome"] = home.get("nome") or v["nome"]
                 break
         else:
-            voci.append({"id": home["slug"], "alt": [], "nome": home.get("nome") or home["slug"], "inizio": home["inizio_ts"]})
+            voci.append({"id": home["slug"], "alt": [], "nome": home.get("nome") or home["slug"], "inizio": home["inizio_ts"],
+                         "reg": reg_badge(home.get("regolamento"))})
+    # tornei in arrivo o in corso dal calendario della home (dal dicembre 2026 il riquadro del prossimo torneo non c'e' sempre)
+    for r in (home or {}).get("calendario") or []:
+        v = next((v for v in voci if v["id"] == r["slug"] or r["slug"] in v["alt"]), None)
+        if v is None:
+            voci.append({"id": r["slug"], "alt": [], "nome": r["nome"], "inizio": r["inizio_ts"], "reg": r.get("regolamento")})
+        elif r.get("regolamento"):
+            v["reg"] = r["regolamento"]       # il regolamento scritto da Victory Road vale piu' di quello ricavato dalla data
     return voci
+
+
+def reg_badge(t):
+    """«VGC Regulation Set M-D» -> "M-D" (None se non c'e')."""
+    m = re.search(r"\b(M-[A-Z])\b", str(t or ""))
+    return m.group(1) if m else None
 
 
 def vr_home(cache, sleep=None):
@@ -650,10 +702,14 @@ def vr_scrivi_info(home):
         if home.get(k) is not None:
             info[k] = home[k]
     dump_stamped(os.path.join(VR_OUT, "info.json"), info)
-    if home.get("slug") and home.get("inizio"):
+    reg_salva(home.get("regolamenti"))
+    nuovi = [{"id": r["slug"], "alt": [], "nome": r["nome"], "inizio": r["inizio"], "reg": r.get("regolamento")} for r in home.get("calendario") or []]
+    if home.get("slug") and home.get("inizio") and all(n["id"] != home["slug"] for n in nuovi):
+        nuovi.append({"id": home["slug"], "alt": [], "nome": home.get("nome") or home["slug"], "inizio": home["inizio"], "reg": reg_badge(home.get("regolamento"))})
+    if nuovi:
         lista = load(os.path.join(VR_OUT, VR_SCOPERTI), [])
-        lista = [x for x in lista if isinstance(x, dict) and x.get("id") != home["slug"]] if isinstance(lista, list) else []
-        lista.append({"id": home["slug"], "alt": [], "nome": home.get("nome") or home["slug"], "inizio": home["inizio"]})
+        lista = [x for x in lista if isinstance(x, dict) and all(x.get("id") != n["id"] for n in nuovi)] if isinstance(lista, list) else []
+        lista += [{k: v for k, v in n.items() if v is not None} for n in nuovi]
         dump(os.path.join(VR_OUT, VR_SCOPERTI), sorted(lista, key=lambda x: x["inizio"]))
 
 
@@ -709,7 +765,7 @@ def vr_data(ts):
 def vr_evento(it, slug=None, nome=None, status="not started"):
     inizio = vr_data(it["inizio"])
     return {"id": slug or it["id"], "name": nome or it["nome"], "city": nome or it["nome"], "kind": "VR Circuit", "start": inizio, "end": inizio,
-            "status": status, "players": 0, "decklists": 0, "rounds": 0, "reg": reg_of(inizio), "winner": None, "rk9": None,
+            "status": status, "players": 0, "decklists": 0, "rounds": 0, "reg": it.get("reg") or reg_of(inizio), "winner": None, "rk9": None,
             "updated": "", "winners": {}, "players_div": {}, "vr": True, "fonte": "Victory Road Circuit (circuit.victoryroad.pro)"}
 
 
@@ -929,6 +985,7 @@ def vr(write, commit, live=False, max_cycles=0, max_run=None, now=time.time, sle
     cache, stato, evs, t0, giri = {}, {}, {}, now(), 0
     rinunciati = set()
     home = vr_home(cache, sleep if live else None)
+    reg_aggiungi(home.get("regolamenti"))
     conf = vr_conf(home)
     if home.get("slug"):
         print("Prossimo VR letto dalla home di Victory Road: %s (%s), %s." % (home.get("nome", "?"), home["slug"], (home.get("inizio") or "orario non trovato").replace("T", " ").replace("Z", " UTC")))
@@ -1057,6 +1114,9 @@ def vr(write, commit, live=False, max_cycles=0, max_run=None, now=time.time, sle
 
 
 def current_reg(events):
+    attuale = reg_attuale()
+    if attuale:
+        return attuale
     today = time.strftime("%Y-%m-%d", time.gmtime())
     for e in events:                       # il piu' recente gia' iniziato: decide il regolamento "attuale"
         if e["start"] and e["start"] <= today:
@@ -1544,6 +1604,7 @@ def live(write, commit, max_cycles=0, max_run=LIVE_MAX_RUN, now=time.time, sleep
 
 def main():
     global budget
+    reg_aggiungi(load(REG_FILE, {}))   # regolamenti nuovi gia' visti da Victory Road (vr/regolamenti.json)
     ap = argparse.ArgumentParser()
     g = ap.add_mutually_exclusive_group(required=True)
     g.add_argument("--list", action="store_true", help="elenco di tutti i regionali")
