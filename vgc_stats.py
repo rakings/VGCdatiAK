@@ -886,6 +886,34 @@ def vr_round_salvati(it):
 
 AVVISO_VR_REPO = "rakings/VGCrAKings"                 # repo del sito: e' li' che partono gli avvisi
 AVVISO_VR_WORKFLOW = "avviso-vincitore-vr-live.yml"   # flusso che manda «Vincitore Victory Road» (canale vrwin)
+AVVISO_DAY_WORKFLOW = "avviso-inizio-day.yml"         # flusso che manda «Iniziato il Day 1 / Day 2» (canale Victory Road)
+VR_AVVISI = [False]                                  # True solo nella diretta che salva e pubblica: niente avvisi nelle prove
+
+
+def avvisa_giorno(ev, old, rounds, day1):
+    """Inizio del Day 1 (escono gli abbinamenti del round 1) e del Day 2 (primo round della fase 2): lancia nel repo del sito
+    il flusso che manda l'avviso. Se la diretta trova il torneo gia' avanti (es. al round 5) non manda niente: sarebbe in ritardo.
+    Non deve MAI fermare la raccolta: ogni problema si scrive e basta. Il repo del sito non manda mai due volte lo stesso avviso."""
+    try:
+        g = 1 if (1 <= rounds <= 2 and not old.get("rounds")) else 2 if (day1 and not old.get("day1_rounds") and rounds <= day1 + 2) else 0
+        if not g:
+            return False
+        chiave = os.environ.get("AVVISI_TOKEN", "").strip()
+        if not chiave:
+            print("Inizio Day %d: manca il segreto AVVISI_TOKEN, nessun avviso." % g)
+            return False
+        args = ["gh", "workflow", "run", AVVISO_DAY_WORKFLOW, "--repo", AVVISO_VR_REPO, "-f", "tipo=vr", "-f", "id=%s" % ev["id"],
+                "-f", "nome=%s" % (ev.get("name") or ""), "-f", "giorno=%d" % g, "-f", "data=%s" % (ev.get("start") or "")]
+        amb = {k: v for k, v in os.environ.items() if k not in ("GH_TOKEN", "GITHUB_TOKEN", "AVVISI_TOKEN")}
+        amb["GH_TOKEN"] = chiave
+        p = subprocess.run(args, capture_output=True, text=True, timeout=90, env=amb)
+        if p.returncode == 0:
+            print("Inizio Day %d di %s: avviso lanciato nel repo del sito." % (g, ev["id"]))
+            return True
+        print("Inizio Day %d: l'avviso non e' partito (%s)." % (g, (p.stderr or p.stdout or "").strip()[:160]))
+    except Exception as ex:
+        print("Inizio Day: l'avviso non e' partito (%s)." % str(ex)[:160])
+    return False
 
 
 def esito_vr(folder):
@@ -983,6 +1011,7 @@ def vr(write, commit, live=False, max_cycles=0, max_run=None, now=time.time, sle
     SQUADRE_TUTTE[0] = True
     FONTE[0], FONTE[1] = "Victory Road Circuit", VR_SITO
     cache, stato, evs, t0, giri = {}, {}, {}, now(), 0
+    VR_AVVISI[0] = bool(live and write and commit)
     rinunciati = set()
     home = vr_home(cache, sleep if live else None)
     reg_aggiungi(home.get("regolamenti"))
@@ -1258,6 +1287,8 @@ def collect(ev, write):
         meta["updated"] = old.get("updated", meta["updated"])
     ch.append(dump(os.path.join(folder, "meta.json"), meta))
     print("File salvati in %s/ (%s)" % (folder, "cambiati" if any(ch) else "nessuna modifica"))
+    if VR_AVVISI[0] and ev.get("vr") and status == "running":
+        avvisa_giorno(ev, old, swiss_total, day1)
     return any(ch)
 
 # ---------- modo live ----------
